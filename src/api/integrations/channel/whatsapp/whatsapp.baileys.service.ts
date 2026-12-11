@@ -1149,6 +1149,59 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
+  private async updateContactsLastMessages(messages: any[]) {
+    if (!messages.length) {
+      return;
+    }
+
+    const remoteJids = [
+      ...new Set(
+        messages
+          .map((message) => message?.key?.remoteJid)
+          .filter((jid): jid is string => typeof jid === 'string' && jid.length > 0),
+      ),
+    ];
+
+    if (!remoteJids.length) {
+      return;
+    }
+
+    try {
+      await this.prismaRepository.$executeRaw`
+        UPDATE "Contact" c
+        SET
+          last_message_id = latest.id,
+          last_message_timestamp = latest."messageTimestamp"
+        FROM (
+          SELECT DISTINCT ON (m.key->>'remoteJid')
+            m.id,
+            m.key->>'remoteJid' AS remote_jid,
+            m."messageTimestamp"
+          FROM "Message" m
+          WHERE m."instanceId" = ${this.instanceId}
+            AND m.key->>'remoteJid' = ANY(${remoteJids}::text[])
+          ORDER BY
+            m.key->>'remoteJid',
+            m."messageTimestamp" DESC,
+            m.id DESC
+        ) latest
+        WHERE c."instanceId" = ${this.instanceId}
+          AND c."remoteJid" = latest.remote_jid
+          AND (
+            c.last_message_timestamp IS NULL
+            OR c.last_message_timestamp < latest."messageTimestamp"
+          )
+      `;
+    } catch (error) {
+      this.logger.error({
+        msg: '[updateContactsLastMessages] Failed to update contacts',
+        instanceId: this.instanceId,
+        contactCount: remoteJids.length,
+        error: error.message,
+      });
+    }
+  }
+
   private async createEditedMessageRecordIfNeeded(
     originalMessage: any,
     editedOriginalData: any,
@@ -2170,6 +2223,10 @@ export class BaileysStartupService extends ChannelStartupService {
         await this.contactHandle['contacts.upsert'](
           contacts.filter((c) => !!c.notify || !!c.name).map((c) => ({ id: c.id, name: c.name ?? c.notify })),
         );
+
+        if (this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
+          await this.updateContactsLastMessages(messagesRaw);
+        }
 
         contacts = undefined;
         messages = undefined;
