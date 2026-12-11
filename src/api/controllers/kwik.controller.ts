@@ -1,3 +1,5 @@
+import { performance } from 'node:perf_hooks';
+
 import { InstanceDto } from '@api/dto/instance.dto';
 import { BUCKET, deleteFile } from '@api/integrations/storage/s3/libs/minio.server';
 import { PrismaRepository } from '@api/repository/repository.service';
@@ -796,8 +798,16 @@ export class KwikController {
   }
 
   public async fetchContacts({ instanceName }: InstanceDto, body: any) {
+    const methodStarted = performance.now();
+    let phase = 'instance_lookup';
+    let instanceLookupMs = 0;
+    let databaseQueryMs = 0;
+    let resultCount = 0;
+
     const owner = body?.where?.owner;
     const instances = await this.prismaRepository.instance.findMany({ where: { name: owner || instanceName } });
+
+    instanceLookupMs = performance.now() - methodStarted;
 
     const where: any = {
       instanceId: { in: instances.map((instance) => instance.id) },
@@ -833,8 +843,11 @@ export class KwikController {
           ${searchJids.length ? Prisma.sql`OR contact."remoteJid" IN (${Prisma.join(searchJids)})` : Prisma.empty})`);
       }
 
+      phase = 'preview_sql';
+      const queryStarted = performance.now();
+
       // Select the page using metadata before loading message bodies and keys.
-      return this.prismaRepository.$queryRaw(Prisma.sql`
+      const result = await this.prismaRepository.$queryRaw(Prisma.sql`
         SELECT page.id, page."remoteJid", page."pushName", page."profilePicUrl", page."instanceId",
                page.kwik_contact_id, page.kwik_contact_name, page.instancename,
                message.message, message."messageType" AS messagetype,
@@ -852,13 +865,42 @@ export class KwikController {
         JOIN "Message" message ON message.id = page.last_message_id AND message."instanceId" = page."instanceId"
         ORDER BY page.lastmessagetimestamp DESC, page."remoteJid" ASC, page.id ASC
       `);
+
+      databaseQueryMs = performance.now() - queryStarted;
+      resultCount = Array.isArray(result) ? result.length : 0;
+
+      console.info('[fetchContacts] completed', {
+        phase,
+        instanceCount: instances.length,
+        instanceLookupMs: Number(instanceLookupMs.toFixed(2)),
+        databaseQueryMs: Number(databaseQueryMs.toFixed(2)),
+        totalMs: Number((performance.now() - methodStarted).toFixed(2)),
+        resultCount,
+      });
+
+      return result;
     }
+
+    phase = 'prisma_findMany';
+    const queryStarted = performance.now();
 
     const data = await this.prismaRepository.contactWithLastMessage.findMany({
       where: where,
       orderBy: { lastmessagetimestamp: 'desc' },
       take: parseInt(body?.limit || 100),
       skip: parseInt(body?.skip || 0),
+    });
+
+    databaseQueryMs = performance.now() - queryStarted;
+    resultCount = data.length;
+
+    console.info('[fetchContacts] completed', {
+      phase,
+      instanceCount: instances.length,
+      instanceLookupMs: Number(instanceLookupMs.toFixed(2)),
+      databaseQueryMs: Number(databaseQueryMs.toFixed(2)),
+      totalMs: Number((performance.now() - methodStarted).toFixed(2)),
+      resultCount,
     });
 
     return data;
