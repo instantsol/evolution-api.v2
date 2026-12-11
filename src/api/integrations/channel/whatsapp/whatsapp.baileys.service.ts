@@ -1120,6 +1120,35 @@ export class BaileysStartupService extends ChannelStartupService {
     );
   }
 
+  private async updateContactLastMessage(message: Message) {
+    const remoteJid = (message.key as any)?.remoteJid;
+
+    if (!remoteJid || !message.id || !message.instanceId || !Number.isInteger(message.messageTimestamp)) {
+      return;
+    }
+
+    try {
+      await this.prismaRepository.contact.updateMany({
+        where: {
+          instanceId: message.instanceId,
+          remoteJid: remoteJid,
+          OR: [{ last_message_timestamp: null }, { last_message_timestamp: { lt: message.messageTimestamp } }],
+        },
+        data: {
+          last_message_id: message.id,
+          last_message_timestamp: message.messageTimestamp,
+        },
+      });
+    } catch (error) {
+      this.logger.error({
+        msg: '[updateContactLastMessage] Failed to update contact',
+        instanceId: message.instanceId,
+        messageId: message.id,
+        error: error.message,
+      });
+    }
+  }
+
   private async createEditedMessageRecordIfNeeded(
     originalMessage: any,
     editedOriginalData: any,
@@ -1140,7 +1169,9 @@ export class BaileysStartupService extends ChannelStartupService {
       status: 'EDITED',
     };
 
-    await this.prismaRepository.message.create({ data: rawEditedMessage });
+    const msg = await this.prismaRepository.message.create({ data: rawEditedMessage });
+
+    await this.updateContactLastMessage(msg);
 
     return { rawEditedMessage, oldId };
   }
@@ -3104,6 +3135,8 @@ export class BaileysStartupService extends ChannelStartupService {
 
             const msg = await this.prismaRepository.message.create({ data: messageDataForDb });
 
+            await this.updateContactLastMessage(msg);
+
             if (pollUpdatesForMessageUpdate) {
               await this.prismaRepository.messageUpdate.create({
                 data: {
@@ -3820,7 +3853,7 @@ export class BaileysStartupService extends ChannelStartupService {
         ].join(':');
 
         try {
-          await this.prismaRepository.message.create({
+          const msg = await this.prismaRepository.message.create({
             data: {
               key: {
                 id: messageId,
@@ -3841,6 +3874,8 @@ export class BaileysStartupService extends ChannelStartupService {
               source: 'unknown',
             },
           });
+
+          await this.updateContactLastMessage(msg);
         } catch (error) {
           this.logger.error(
             `Failed to persist GROUP_PARTICIPANTS_UPDATE message: ${error.message} | Group: ${groupParticipantsUpdate?.id}`,
@@ -4629,6 +4664,8 @@ export class BaileysStartupService extends ChannelStartupService {
 
       if (this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE) {
         const msg = await this.prismaRepository.message.create({ data: messageRaw });
+
+        await this.updateContactLastMessage(msg);
 
         if (isMedia && this.configService.get<S3>('S3').ENABLE) {
           try {
@@ -5978,6 +6015,9 @@ export class BaileysStartupService extends ChannelStartupService {
                 status: 'DELETED',
               },
             });
+
+            await this.updateContactLastMessage(message);
+
             if (this.configService.get<Database>('DATABASE').SAVE_DATA.MESSAGE_UPDATE) {
               const messageUpdate: any = {
                 messageId: message.id,
