@@ -826,11 +826,22 @@ export class KwikController {
       const excludedPhones = Array.isArray(body.excludedPhones)
         ? body.excludedPhones.filter((phone: any) => typeof phone === 'string')
         : [];
+
       const filters = [Prisma.sql`contact."instanceId" IN (${Prisma.join(instances.map((instance) => instance.id))})`];
+
+      filters.push(Prisma.sql`contact.last_message_id IS NOT NULL`);
+      filters.push(Prisma.sql`contact.last_message_timestamp IS NOT NULL`);
+
       if (where.remoteJid) filters.push(Prisma.sql`contact."remoteJid" = ${where.remoteJid}`);
+
+      // if (Number.isFinite(timestamp)) {
+      //   filters.push(Prisma.sql`contact.lastmessagetimestamp >= ${Math.trunc(timestamp)}`);
+      // }
+
       if (Number.isFinite(timestamp)) {
-        filters.push(Prisma.sql`contact.lastmessagetimestamp >= ${Math.trunc(timestamp)}`);
+        filters.push(Prisma.sql`contact.last_message_timestamp >= ${Math.trunc(timestamp)}`);
       }
+
       if (excludedPhones.length) {
         filters.push(Prisma.sql`split_part(contact."remoteJid", '@', 1) NOT IN (${Prisma.join(excludedPhones)})`);
       }
@@ -847,23 +858,43 @@ export class KwikController {
       const queryStarted = performance.now();
 
       // Select the page using metadata before loading message bodies and keys.
+      // const result = await this.prismaRepository.$queryRaw(Prisma.sql`
+      //   SELECT page.id, page."remoteJid", page."pushName", page."profilePicUrl", page."instanceId",
+      //          page.kwik_contact_id, page.kwik_contact_name, page.instancename,
+      //          message.message, message."messageType" AS messagetype,
+      //          message."messageTimestamp" AS lastmessagetimestamp,
+      //          message.key->>'fromMe' AS fromme, message.key AS last_message_key
+      //   FROM (
+      //     SELECT contact.id, contact."remoteJid", contact."pushName", contact."profilePicUrl",
+      //            contact."instanceId", contact.kwik_contact_id, contact.kwik_contact_name,
+      //            contact.instancename, contact.last_message_id, contact.lastmessagetimestamp
+      //     FROM contact_with_last_message contact
+      //     WHERE ${Prisma.join(filters, ' AND ')}
+      //     ORDER BY contact.lastmessagetimestamp DESC, contact."remoteJid" ASC, contact.id ASC
+      //     LIMIT ${limit} OFFSET ${skip}
+      //   ) page
+      //   JOIN "Message" message ON message.id = page.last_message_id AND message."instanceId" = page."instanceId"
+      //   ORDER BY page.lastmessagetimestamp DESC, page."remoteJid" ASC, page.id ASC
+      // `);
+
       const result = await this.prismaRepository.$queryRaw(Prisma.sql`
         SELECT page.id, page."remoteJid", page."pushName", page."profilePicUrl", page."instanceId",
-               page.kwik_contact_id, page.kwik_contact_name, page.instancename,
+               page.kwik_contact_id, page.kwik_contact_name, instance.name AS instancename,
                message.message, message."messageType" AS messagetype,
                message."messageTimestamp" AS lastmessagetimestamp,
                message.key->>'fromMe' AS fromme, message.key AS last_message_key
         FROM (
           SELECT contact.id, contact."remoteJid", contact."pushName", contact."profilePicUrl",
                  contact."instanceId", contact.kwik_contact_id, contact.kwik_contact_name,
-                 contact.instancename, contact.last_message_id, contact.lastmessagetimestamp
-          FROM contact_with_last_message contact
+                 contact.last_message_id, contact.last_message_timestamp
+          FROM "Contact" contact
           WHERE ${Prisma.join(filters, ' AND ')}
-          ORDER BY contact.lastmessagetimestamp DESC, contact."remoteJid" ASC, contact.id ASC
+          ORDER BY contact.last_message_timestamp DESC, contact."remoteJid" ASC, contact.id ASC
           LIMIT ${limit} OFFSET ${skip}
         ) page
         JOIN "Message" message ON message.id = page.last_message_id AND message."instanceId" = page."instanceId"
-        ORDER BY page.lastmessagetimestamp DESC, page."remoteJid" ASC, page.id ASC
+        JOIN "Instance" instance ON instance.id = page."instanceId"
+        ORDER BY page.last_message_timestamp DESC, page."remoteJid" ASC, page.id ASC
       `);
 
       databaseQueryMs = performance.now() - queryStarted;
