@@ -8,7 +8,15 @@ async function main() {
   await prisma.$executeRawUnsafe(`
     
       CREATE OR REPLACE VIEW contact_with_last_message AS
-      SELECT c.*,
+      SELECT c.id,
+            c."remoteJid",
+            c."pushName",
+            c."profilePicUrl",
+            c."createdAt",
+            c."updatedAt",
+            c."instanceId",
+            c.kwik_contact_id,
+            c.kwik_contact_name,
             m.id AS last_message_id,
             m.message AS message,
             m."messageTimestamp" as lastmessagetimestamp,
