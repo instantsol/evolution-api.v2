@@ -1,5 +1,5 @@
 import { InstanceDto } from '@api/dto/instance.dto';
-import { BUCKET, deleteFile } from '@api/integrations/storage/s3/libs/minio.server';
+import { BUCKET, deleteFile, getObjectBuffer, uploadFile } from '@api/integrations/storage/s3/libs/minio.server';
 import { PrismaRepository } from '@api/repository/repository.service';
 import { WAMonitoringService } from '@api/services/monitor.service';
 import { SettingsService } from '@api/services/settings.service';
@@ -7,6 +7,8 @@ import { Integration } from '@api/types/wa.types';
 import { Logger } from '@config/logger.config';
 import { Prisma } from '@prisma/client';
 import { calculateObjectSize } from 'bson';
+import mimeTypes from 'mime-types';
+import { join } from 'path';
 
 const logger = new Logger('KwikController');
 
@@ -854,14 +856,138 @@ export class KwikController {
       `);
     }
 
+    // Last-message date filter. `lastmessagetimestamp: { gte }` is the explicit form; the Mongo-era
+    // `'lastMessage.messageTimestamp': { $gte }` that kwikapi has always sent is honored too (it used to be
+    // silently ignored, which made date-filtered callers see the newest 100 contacts regardless of date).
+    const legacyTimestampFilter = body?.where?.['lastMessage.messageTimestamp'];
+    const lastMessageGte = Number(body?.where?.lastmessagetimestamp?.gte ?? legacyTimestampFilter?.$gte);
+    if (Number.isFinite(lastMessageGte)) {
+      where.lastmessagetimestamp = { gte: Math.trunc(lastMessageGte) };
+    }
+
     const data = await this.prismaRepository.contactWithLastMessage.findMany({
       where: where,
-      orderBy: { lastmessagetimestamp: 'desc' },
+      // id tiebreaker keeps limit/skip paging stable when several contacts share a timestamp
+      orderBy: [{ lastmessagetimestamp: 'desc' }, { id: 'asc' }],
       take: parseInt(body?.limit || 100),
       skip: parseInt(body?.skip || 0),
     });
 
     return data;
+  }
+
+  /**
+   * Returns a stored message's media as base64, preferring our own S3/MinIO copy (Media row) so that
+   * exports do not hit WhatsApp's media servers. Only when no stored copy exists and `allowRemote` is
+   * true does it fall back to downloading from WhatsApp; that download is then persisted to S3 + Media,
+   * so each media file costs at most one WhatsApp download.
+   * Body: { messageId: <Message.id (prisma id)>, allowRemote?: boolean }.
+   * Returns { base64, mimetype, fileName, source: 's3' | 'remote' | 'missing' | 'not_found' | 'error', message? }.
+   */
+  public async getMediaBase64({ instanceName }: InstanceDto, body: { messageId?: string; allowRemote?: boolean }) {
+    const messageId = body?.messageId;
+    const allowRemote = body?.allowRemote !== false;
+    const empty = { base64: null, mimetype: null, fileName: null };
+
+    if (!messageId) {
+      return { ...empty, source: 'error', message: 'messageId is required' };
+    }
+
+    const instance = await this.prismaRepository.instance.findFirst({ where: { name: instanceName } });
+    if (!instance) {
+      return { ...empty, source: 'error', message: 'instance not found' };
+    }
+
+    if (BUCKET?.ENABLE) {
+      const media = await this.prismaRepository.media.findFirst({
+        where: { messageId, instanceId: instance.id },
+      });
+      if (media) {
+        try {
+          const buffer = await getObjectBuffer(media.fileName);
+          if (buffer && buffer.length) {
+            return {
+              base64: buffer.toString('base64'),
+              mimetype: media.mimetype,
+              fileName: media.fileName.split('/').pop(),
+              source: 's3',
+            };
+          }
+        } catch (error) {
+          logger.error(['getMediaBase64: error reading media from bucket', media.fileName, error?.message]);
+        }
+      }
+    }
+
+    if (!allowRemote) {
+      return { ...empty, source: 'missing' };
+    }
+
+    const waInstance = this.waMonitor.waInstances[instanceName];
+    if (!waInstance) {
+      return { ...empty, source: 'missing', message: 'instance not loaded' };
+    }
+
+    const message = await this.prismaRepository.message.findFirst({
+      where: { id: messageId, instanceId: instance.id },
+      select: { id: true, key: true, message: true },
+    });
+    if (!message) {
+      return { ...empty, source: 'not_found', message: 'message not found' };
+    }
+
+    let media: any;
+    try {
+      // getBase64FromMediaMessage mutates the message it receives; give it a copy.
+      const payload = JSON.parse(JSON.stringify({ key: message.key, message: message.message }));
+      media = await waInstance.getBase64FromMediaMessage({ message: payload }, true);
+    } catch (error) {
+      logger.error(['getMediaBase64: remote download failed', messageId, error?.message ?? String(error)]);
+      return { ...empty, source: 'error', message: 'remote download failed' };
+    }
+
+    if (!media?.base64) {
+      return { ...empty, source: 'missing' };
+    }
+
+    const isVideo = media.mediaType === 'videoMessage' || media.mediaType === 'ptvMessage';
+    if (
+      BUCKET?.ENABLE &&
+      media.buffer &&
+      (!isVideo || BUCKET.SAVE_VIDEO) &&
+      waInstance.isAllowedMediaType(media.mediaType)
+    ) {
+      try {
+        const remoteJid = (message.key as any)?.remoteJid ?? 'unknown';
+        const fullName = join(`${instance.id}`, remoteJid, media.mediaType, `${Date.now()}_${media.fileName}`);
+        const mimetype = media.mimetype || mimeTypes.lookup(media.fileName) || 'application/octet-stream';
+        const uploaded = await uploadFile(fullName, media.buffer, media.buffer.length, {
+          'Content-Type': String(mimetype),
+        });
+        if (!(uploaded instanceof Error)) {
+          await this.prismaRepository.media.upsert({
+            where: { messageId },
+            create: {
+              messageId,
+              instanceId: instance.id,
+              type: media.mediaType,
+              fileName: fullName,
+              mimetype: String(mimetype),
+            },
+            update: {},
+          });
+        }
+      } catch (error) {
+        logger.error(['getMediaBase64: failed to persist remote media to bucket', messageId, error?.message]);
+      }
+    }
+
+    return {
+      base64: media.base64,
+      mimetype: media.mimetype,
+      fileName: media.fileName,
+      source: 'remote',
+    };
   }
 
   public async fetchMessages({ instanceName }: InstanceDto, body: any) {
