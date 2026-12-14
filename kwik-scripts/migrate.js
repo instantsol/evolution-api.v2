@@ -8,7 +8,15 @@ async function main() {
   await prisma.$executeRawUnsafe(`
     
       CREATE OR REPLACE VIEW contact_with_last_message AS
-      SELECT c.*,
+      SELECT c.id,
+            c."remoteJid",
+            c."pushName",
+            c."profilePicUrl",
+            c."createdAt",
+            c."updatedAt",
+            c."instanceId",
+            c.kwik_contact_id,
+            c.kwik_contact_name,
             m.id AS last_message_id,
             m.message AS message,
             m."messageTimestamp" as lastmessagetimestamp,
@@ -33,6 +41,16 @@ async function main() {
   await prisma.$executeRawUnsafe(`
       CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_message_instanceid_remotejid_timestamp
       ON "Message" ("instanceId", (key->>'remoteJid'), "messageTimestamp" DESC);
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_contact_instance_last_message
+    ON "Contact" (
+      "instanceId",
+      last_message_timestamp DESC,
+      "remoteJid" ASC,
+      id ASC
+    )
+    WHERE last_message_timestamp IS NOT NULL;
   `);
   console.log('View contact_with_last_message criada com sucesso!');
 

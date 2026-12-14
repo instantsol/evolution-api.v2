@@ -149,6 +149,8 @@ model Contact {
   instanceId    String
   kwik_contact_id String?  @db.VarChar(255)
   kwik_contact_name String? @db.VarChar(255)
+  last_message_id String?
+  last_message_timestamp Int? @db.Integer
 
   @@unique([remoteJid, instanceId])
   @@index([remoteJid])
