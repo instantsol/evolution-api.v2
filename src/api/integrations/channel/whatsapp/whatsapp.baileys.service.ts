@@ -3390,6 +3390,10 @@ export class BaileysStartupService extends ChannelStartupService {
             ]);
           }
 
+          // O id (JID) vai apenas no webhook. No banco, Contact.id é único entre TODAS as instâncias, então gravar o JID
+          // nele falha quando o mesmo contato já existe em outra instância
+          const { id, ...contactData } = contactRaw;
+
           if (contact) {
             this.sendDataWebhook(Events.CONTACTS_UPDATE, contactRaw);
 
@@ -3407,14 +3411,13 @@ export class BaileysStartupService extends ChannelStartupService {
             )
               await this.prismaRepository.contact.upsert({
                 where: { remoteJid_instanceId: { remoteJid: contactRaw.remoteJid, instanceId: contactRaw.instanceId } },
-                create: contactRaw,
-                update: contactRaw,
+                create: contactData,
+                update: contactData,
               });
 
             continue;
           }
 
-          const { id, ...createContact } = contactRaw;
           this.logger.info(id);
 
           this.sendDataWebhook(Events.CONTACTS_UPSERT, contactRaw);
@@ -3422,8 +3425,8 @@ export class BaileysStartupService extends ChannelStartupService {
           if (this.configService.get<Database>('DATABASE').SAVE_DATA.CONTACTS)
             await this.prismaRepository.contact.upsert({
               where: { remoteJid_instanceId: { remoteJid: contactRaw.remoteJid, instanceId: contactRaw.instanceId } },
-              update: contactRaw,
-              create: createContact,
+              update: contactData,
+              create: contactData,
             });
         }
       } catch (error) {
