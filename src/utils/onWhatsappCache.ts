@@ -94,18 +94,15 @@ export async function saveOnWhatsappCache(data: ISaveOnWhatsappCacheParams[]) {
 
       const expandedJids = baseJids.flatMap((jid) => getAvailableNumbers(jid));
 
-      // 1. Busca entrada por jidOptions e também remoteJid
-      // Às vezes acontece do remoteJid atual NÃO ESTAR no jidOptions ainda, ocasionando o erro:
+      // 1. Busca primeiro pelo remoteJid exato e só depois por jidOptions
+      // O mesmo contato pode ter mais de um registro (ex.: com e sem o 9º dígito). Se o registro errado for escolhido,
+      // o update tenta gravar um remoteJid que já pertence a outro registro, ocasionando o erro:
       // 'Unique constraint failed on the fields: (`remoteJid`)'
-      // Isso acontece principalmente em grupos que possuem o número do criador no ID (ex.: '559911223345-1234567890@g.us')
-      const existingRecord = await prismaRepository.isOnWhatsapp.findFirst({
-        where: {
-          OR: [
-            ...expandedJids.map((jid) => ({ jidOptions: { contains: jid } })),
-            { remoteJid: remoteJid }, // TODO: Descobrir o motivo que causa o remoteJid não estar (às vezes) incluso na lista de jidOptions
-          ],
-        },
-      });
+      const existingRecord =
+        (await prismaRepository.isOnWhatsapp.findUnique({ where: { remoteJid } })) ??
+        (await prismaRepository.isOnWhatsapp.findFirst({
+          where: { OR: expandedJids.map((jid) => ({ jidOptions: { contains: jid } })) },
+        }));
 
       logger.verbose(
         `[saveOnWhatsappCache] Register exists for [${expandedJids.join(',')}]? => ${existingRecord ? existingRecord.remoteJid : 'Not found'}`,
@@ -169,9 +166,19 @@ export async function saveOnWhatsappCache(data: ISaveOnWhatsappCacheParams[]) {
         });
       }
     } catch (e) {
+      // P2002: outro evento gravou o mesmo remoteJid em paralelo. É apenas cache, então não é tratado como erro
+      if (e?.code === 'P2002') {
+        logger.warn(`[saveOnWhatsappCache] Concurrent write for ${item.remoteJid}, skipping.`);
+        return;
+      }
+
       // Loga o erro mas não para a execução dos outros promises
-      logger.error(`[saveOnWhatsappCache] Error processing item for ${item.remoteJid}: `);
-      logger.error(e);
+      // O JID fica fora da message para não quebrar a deduplicação dos emails de erro (notifyEvolutionError)
+      logger.error({
+        message: `[saveOnWhatsappCache] Error processing item (${e?.code ?? e?.name ?? 'unknown'})`,
+        remoteJid: item.remoteJid,
+        error: e,
+      });
     }
   });
 
