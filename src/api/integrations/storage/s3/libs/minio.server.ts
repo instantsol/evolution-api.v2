@@ -105,6 +105,17 @@ const getObjectUrl = async (fileName: string, expiry?: number) => {
   }
 };
 
+const getObjectBuffer = async (fileName: string): Promise<Buffer | null> => {
+  if (!minioClient) return null;
+  const objectName = join('evolution-api', fileName);
+  const stream = await minioClient.getObject(bucketName, objectName);
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+};
+
 const uploadTempFile = async (
   folder: string,
   fileName: string,
@@ -136,4 +147,4 @@ const deleteFile = async (folder: string, fileName: string) => {
   }
 };
 
-export { BUCKET, deleteFile, getObjectUrl, uploadFile, uploadTempFile };
+export { BUCKET, deleteFile, getObjectBuffer, getObjectUrl, uploadFile, uploadTempFile };
