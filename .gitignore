@@ -47,3 +47,5 @@ lerna-debug.log*
 
 /prisma/migrations/*
 /scripts/python/venv
+
+docs/
